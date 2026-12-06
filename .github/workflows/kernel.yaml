@@ -1,0 +1,113 @@
+name: Build TicWatch Pro 3 kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      localversion:
+        description: "Extra suffix appended to the kernel version (e.g. -pentwatch)"
+        required: false
+        default: "-pentwatch"
+  push:
+    branches: [main, master]
+    paths-ignore:
+      - "**.md"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    env:
+      ARCH: arm
+      DEFCONFIG: rover_defconfig
+      CROSS_COMPILE: arm-linux-gnueabihf-
+      OUT_DIR: out
+      KBUILD_BUILD_USER: github
+      KBUILD_BUILD_HOST: actions
+      LOCALVERSION: ${{ github.event.inputs.localversion || '-pentwatch' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install toolchain and build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-9-arm-linux-gnueabihf binutils-arm-linux-gnueabihf \
+            bc bison flex libssl-dev cpio kmod zip python3 ccache git
+
+      - name: Restore ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ env.DEFCONFIG }}-${{ github.sha }}
+          restore-keys: ccache-${{ env.DEFCONFIG }}-
+
+      - name: Configure
+        run: |
+          make O=$OUT_DIR ARCH=$ARCH $DEFCONFIG
+
+      - name: Build
+        run: |
+          export CCACHE_DIR=~/.cache/ccache
+          make -j"$(nproc)" O=$OUT_DIR ARCH=$ARCH \
+            CROSS_COMPILE=$CROSS_COMPILE \
+            CC="ccache ${CROSS_COMPILE}gcc-9" \
+            HOSTCFLAGS=-fcommon \
+            CONFIG_NO_ERROR_ON_MISMATCH=y
+          ccache -s
+
+      - name: Collect kernel, dtbs and modules
+        run: |
+          mkdir -p dist/dtbs dist/modules
+          cp $OUT_DIR/arch/arm/boot/zImage-dtb dist/
+          cp $OUT_DIR/arch/arm/boot/zImage dist/
+          cp $OUT_DIR/arch/arm/boot/dts/qcom/*.dtb dist/dtbs/
+          cp $OUT_DIR/.config dist/kernel.config
+          make O=$OUT_DIR ARCH=$ARCH CROSS_COMPILE=$CROSS_COMPILE \
+            INSTALL_MOD_PATH="$PWD/dist/modules" INSTALL_MOD_STRIP=1 modules_install
+          find dist/modules -type l -delete
+          strings $OUT_DIR/vmlinux | grep -m1 "Linux version" | tee dist/version.txt
+
+      - name: Package AnyKernel3 zip
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3 ak3
+          rm -rf ak3/.git ak3/.github ak3/modules ak3/patch ak3/ramdisk ak3/README.md
+          cat > ak3/anykernel.sh <<'AK3'
+          ### AnyKernel3 Ramdisk Mod Script
+          properties() { '
+          kernel.string=TicWatch Pro 3 (rover/rubyfish) kernel
+          do.devicecheck=0
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          '; }
+
+          BLOCK=boot;
+          IS_SLOT_DEVICE=auto;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+
+          . tools/ak3-core.sh;
+
+          split_boot;
+          flash_boot;
+          AK3
+          cp dist/zImage-dtb ak3/
+          (cd ak3 && zip -r9 "../dist/AnyKernel3-ticwatch-pro3-$(date +%Y%m%d-%H%M).zip" . -x '*.placeholder')
+
+      - name: Repack stock boot.img (only if stock/boot.img exists)
+        if: hashFiles('stock/boot.img') != ''
+        run: |
+          git clone --depth=1 https://android.googlesource.com/platform/system/tools/mkbootimg mkbootimg
+          python3 mkbootimg/unpack_bootimg.py --boot_img stock/boot.img \
+            --out unpacked --format=mkbootimg > mkbootimg.args
+          ARGS=$(sed "s#--kernel [^ ]*#--kernel dist/zImage-dtb#" mkbootimg.args)
+          eval python3 mkbootimg/mkbootimg.py $ARGS --output dist/boot.img
+          ls -l dist/boot.img
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ticwatch-pro3-kernel-${{ github.run_number }}
+          path: dist/
