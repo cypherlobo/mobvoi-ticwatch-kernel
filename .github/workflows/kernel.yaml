@@ -28,6 +28,24 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Restore techpack stub if missing
+        run: |
+          if [ ! -f techpack/Kbuild ]; then
+            echo "techpack/Kbuild missing, recreating stub"
+            mkdir -p techpack/stub/include/uapi
+            cat > techpack/Kbuild <<'EOF'
+          techpack-dirs := $(shell find $(srctree)/$(src) -maxdepth 1 -mindepth 1 -type d -not -name ".*")
+          obj-y += stub/ $(addsuffix /,$(subst $(srctree)/$(src)/,,$(techpack-dirs)))
+
+          techpack-header-dirs := $(shell find $(srctree)/techpack -maxdepth 1 -mindepth 1 -type d -not -name ".*")
+          header-y += $(addsuffix /include/uapi/,$(subst $(srctree)/techpack/,,$(techpack-header-dirs)))
+          EOF
+            printf 'ccflags-y := -Wno-unused-function\nobj-y := stub.o\n' > techpack/stub/Makefile
+            printf 'static void _techpack_stub(void)\n{\n}\n' > techpack/stub/stub.c
+            printf '#Stub place holder\n' > techpack/stub/include/uapi/Kbuild
+          fi
+          ls -laR techpack
+
       - name: Install toolchain and build deps
         run: |
           sudo apt-get update
