@@ -7,6 +7,11 @@ on:
         description: "Extra suffix appended to the kernel version (e.g. -pentwatch)"
         required: false
         default: "-pentwatch"
+      release:
+        description: "Publish a GitHub release with the build"
+        type: boolean
+        required: false
+        default: true
   push:
     branches: [main, master]
     paths-ignore:
@@ -15,6 +20,8 @@ on:
 jobs:
   build:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     env:
       ARCH: arm
       DEFCONFIG: rover_defconfig
@@ -129,3 +136,29 @@ jobs:
         with:
           name: ticwatch-pro3-kernel-${{ github.run_number }}
           path: dist/
+
+      - name: Prepare release files
+        if: github.event_name != 'workflow_dispatch' || inputs.release
+        run: |
+          mkdir -p release
+          cp dist/AnyKernel3-*.zip dist/zImage-dtb dist/dtbs/*.dtb dist/kernel.config release/
+          [ -f dist/boot.img ] && cp dist/boot.img release/ || true
+          tar -czf release/modules.tar.gz -C dist/modules lib
+          echo "TAG=build-${{ github.run_number }}$LOCALVERSION" >> "$GITHUB_ENV"
+          echo "KVER=$(cat dist/version.txt)" >> "$GITHUB_ENV"
+
+      - name: Publish release
+        if: github.event_name != 'workflow_dispatch' || inputs.release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: TicWatch Pro 3 kernel ${{ env.TAG }}
+          target_commitish: ${{ github.sha }}
+          body: |
+            ${{ env.KVER }}
+
+            - AnyKernel3-*.zip: flash from TWRP (Install)
+            - zImage-dtb: raw kernel with rover and rubyfish dtbs appended
+            - boot.img: only present when stock/boot.img is in the repo
+            - modules.tar.gz: kernel modules, only valid with this exact build
+          files: release/*
